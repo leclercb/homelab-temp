@@ -1,0 +1,10 @@
+#!/bin/bash
+COLOR="{{ motd_color | default('32') }}"
+MESSAGE="{{ inventory_hostname | upper }}"
+HOSTNAME=$(hostname)
+IP=$(hostname -I | awk '{print $1}')
+USER=$(logname 2>/dev/null || whoami)
+echo -e "\e[${COLOR}m"
+toilet "${MESSAGE}" -f smblock --filter border
+echo -e "\e[0m"
+echo "Welcome ${USER} to ${HOSTNAME} (${IP})"

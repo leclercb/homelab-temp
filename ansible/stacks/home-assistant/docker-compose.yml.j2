@@ -1,0 +1,23 @@
+services:
+  home-assistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: home-assistant
+    environment:
+      - TZ={{ timezone }}
+    volumes:
+      - {{ stack_data_dir }}/config:/config:rw
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro # Bluetooth
+    # Host network: device discovery (mDNS, SSDP, …) needs the real LAN.
+    network_mode: host
+    # USB dongle (Zigbee, Z-Wave)? Plug it in, find it with
+    # `ls -l /dev/serial/by-id/` on the server, then uncomment:
+    # devices:
+    #   - /dev/serial/by-id/usb-XXXX:/dev/ttyUSB0
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://127.0.0.1:8123 || exit 1
+      start_period: 60s
+      timeout: 5s
+      interval: 30s
+      retries: 3
+    restart: unless-stopped

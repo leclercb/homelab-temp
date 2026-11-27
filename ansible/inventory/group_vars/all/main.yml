@@ -1,0 +1,89 @@
+---
+# Settings shared by every host. Values marked CHANGE ME must be edited
+# before the first run. Secrets do NOT go here (this repo is public): they go
+# in secrets.yml, next to this file — see secrets.example.yml.
+
+ansible_python_interpreter: /usr/bin/python3
+
+# ── You ──────────────────────────────────────────────────────────────────────
+
+# The user created by the Debian installer. Ansible logs in as this user.
+admin_user: CHANGE_ME # CHANGE ME
+ansible_user: "{{ admin_user }}"
+
+# Public SSH keys allowed to log in as admin_user (the content of
+# ~/.ssh/id_ed25519.pub on your PC — the .pub file, never the private one).
+# Password logins are switched off once these are in place, so at least one
+# is required.
+admin_ssh_keys:
+  - "ssh-ed25519 AAAA... you@your-pc" # CHANGE ME
+
+# ── Network ──────────────────────────────────────────────────────────────────
+
+# Your home network and router (look at `ipconfig` on Windows).
+lan_cidr: 192.168.1.0/24 # CHANGE ME if your network differs
+router_ip: 192.168.1.1 # CHANGE ME if your router differs
+
+# Who may SSH into the servers. Default: anything on the home network.
+ssh_allowed_sources:
+  - "{{ lan_cidr }}"
+
+# Local domain for every service: https://<subdomain>.<base_domain>.
+# Blocky answers it for the whole home network, and Caddy issues
+# certificates for it from its own local CA, so you don't need to buy a domain.
+#
+# Pick anything that is NOT:
+#   - `.local`: reserved for mDNS (Home Assistant, Apple and printers use it);
+#   - a real internet domain you don't own: Blocky would hide the real one.
+# Good choices: home.arpa (reserved for exactly this, RFC 8375), lan,
+# internal, or a subdomain of them like myhouse.home.arpa.
+# Changing it later is fine: re-run the playbook and certificates follow.
+base_domain: home.arpa
+
+# Public DNS servers Blocky forwards to (Cloudflare and Quad9, both
+# block known malware domains).
+dns_upstreams:
+  - 1.1.1.2
+  - 9.9.9.9
+
+# Extra local names Blocky should answer, as <name>: <ip>. Each becomes
+# <name>.<base_domain>, e.g. router.home.arpa. Add a printer, a NAS, …
+dns_extra_records:
+  router: "{{ router_ip }}"
+
+timezone: Europe/Brussels
+
+# ── Web services ─────────────────────────────────────────────────────────────
+
+# Every web UI, served by Caddy at https://<subdomain>.<base_domain>.
+# Caddy, Homepage and Gatus all read this list, so a new app needs one line
+# here (and its stack in hosts.yml). An entry only shows up once its `stack`
+# is deployed.
+#   port: where the app listens on the server itself (127.0.0.1).
+#   icon: any name from https://dashboardicons.com, prefixed `sh-`.
+web_services:
+  - { name: Home Assistant, subdomain: ha, stack: home-assistant, container: home-assistant, port: 8123, icon: sh-home-assistant }
+  - { name: Dockhand, subdomain: dockhand, stack: dockhand, container: dockhand, port: 3100, icon: sh-dockhand }
+  - { name: Homepage, subdomain: homepage, stack: homepage, container: homepage, port: 3001, icon: sh-homepage }
+  - { name: Gatus, subdomain: status, stack: gatus, container: gatus, port: 8080, icon: sh-gatus }
+
+# ── Internals (no need to change) ────────────────────────────────────────────
+
+host_fqdn: "{{ inventory_hostname }}.{{ base_domain }}"
+
+# Derived from web_services, keyed by stack: published_ports.dockhand → 3100,
+# web_urls['home-assistant'] → https://ha.<base_domain>.
+published_ports: "{{ dict(web_services | map(attribute='stack') | zip(web_services | map(attribute='port'))) }}"
+web_urls: >-
+  {{ dict(web_services | map(attribute='stack')
+     | zip(web_services | map(attribute='subdomain') | map('regex_replace', '^(.*)$', 'https://\1.' ~ base_domain))) }}
+
+# Where compose files live on the server, and where stacks are read from on
+# your PC.
+stacks_dir: /opt/stacks
+stack_source_dir: "{{ playbook_dir }}/../stacks"
+
+# Where the nightly stack backups are written (one <stack>.tar each, see
+# README "Backups"). This is on the server's own disk: copy it elsewhere
+# regularly, or point this at a USB disk mount.
+backup_dest_root: /var/backups/stacks

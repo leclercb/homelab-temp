@@ -1,0 +1,34 @@
+---
+# Restores a stack from its archive the first time it is deployed on a
+# server, then never again.
+#
+# The sentinel means "this server's data for the stack is the real one, never
+# restore over it". It is set on the first deploy whether or not an archive
+# existed: otherwise a stack deployed before its first nightly backup would
+# be rolled back to that backup on the next run, losing everything since.
+
+- name: Stat backup sentinel
+  ansible.builtin.stat:
+    path: "{{ stack_state_dir }}/backup.restored"
+  register: backup_restore_sentinel
+
+- name: Stat backup archive
+  ansible.builtin.stat:
+    path: "{{ backup_dest_root }}/{{ stack_name }}.tar"
+  register: backup_archive
+  when: not backup_restore_sentinel.stat.exists
+
+- name: Run restore script
+  ansible.builtin.command: "{{ stack_dir }}/restore.sh"
+  register: restore_result
+  changed_when: "'Restore successful' in restore_result.stdout"
+  when:
+    - not backup_restore_sentinel.stat.exists
+    - backup_archive.stat.exists
+
+- name: Mark stack as restored
+  ansible.builtin.file:
+    path: "{{ stack_state_dir }}/backup.restored"
+    state: touch
+    mode: "0644"
+  when: not backup_restore_sentinel.stat.exists

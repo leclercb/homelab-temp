@@ -1,0 +1,117 @@
+---
+# Schema of ansible/stacks/<name>/stack.yml.j2: the reference for every key
+# it accepts. Each stack's rendered stack.yml is validated against `stack`
+# below, so an unknown key, a missing required field or a wrong type fails
+# the run and names the stack. The `description` fields are the docs.
+#
+# Values are checked *after* Jinja rendering, so `{{ stack_data_dir }}` etc.
+# are fine anywhere. Defaults below are documentation only: the role applies
+# them where it reads each key.
+#
+# Quote modes ("0644"): an unquoted 0644 is YAML octal, i.e. the integer 420.
+
+stack:
+  compose:
+    type: bool
+    description: >-
+      Default true. false declares a host-only stack: no docker-compose.yml.j2
+      (whose absence is otherwise a hard failure), compose skipped; only
+      files / directories / volumes / packages / hooks apply. Incompatible
+      with backup, which drives compose.
+
+  recreate_on_files_change:
+    type: bool
+    description: >-
+      Default true. When false, changes to files / directories don't recreate
+      the containers (compose template and volumes changes still do). Only for
+      apps that reload their own config without a restart.
+
+  volumes:
+    type: list
+    elements: raw
+    description: >-
+      Host dirs to create before any hook or compose up. Each entry is a path
+      string (owner admin_user, group users, mode 0700) or a dict, see
+      `volume` below.
+
+  files:
+    type: list
+    elements: dict
+    description: >-
+      Config files from the stack's data/ dir. `.j2` sources are
+      template-rendered, others copied as-is.
+    options:
+      src: { type: str, required: true, description: "Path under data/." }
+      dest: { type: str, required: true, description: "Absolute path on the host." }
+      owner: { type: str, required: true }
+      group: { type: str, required: true }
+      mode: { type: str, required: true }
+      force:
+        type: bool
+        description: "Default true. false = write once, never overwrite (files the app edits itself)."
+
+  directories:
+    type: list
+    elements: dict
+    description: >-
+      Recursive copies from data/. End src and dest with `/` to copy the
+      contents; without it the directory itself is copied.
+    options:
+      src: { type: str, required: true, description: "Path under data/." }
+      dest: { type: str, required: true }
+      owner: { type: str, required: true }
+      group: { type: str, required: true }
+      mode: { type: str, required: true, description: "Mode of the files." }
+      directory_mode: { type: str, required: true, description: "Mode of the directories created." }
+      force: { type: bool, description: "Default true." }
+
+  backup:
+    type: dict
+    description: >-
+      Opt-in nightly backup to <backup_dest_root>/<stack>.tar, plus an
+      automatic restore from that archive when the stack is deployed on a
+      fresh server. See README "Backups".
+    options:
+      paths:
+        type: list
+        elements: str
+        description: "Dirs to archive, under stack_data_dir."
+      on_calendar:
+        type: str
+        description: "systemd OnCalendar. Default *-*-* 04:00:00."
+      keep_running:
+        type: list
+        elements: str
+        description: "Compose services the backup must not stop."
+      databases:
+        type: dict
+        options:
+          postgres:
+            type: list
+            elements: dict
+            description: "Postgres containers to pg_dump into the archive and import on restore."
+            options:
+              container: { type: str, required: true }
+              service: { type: str, description: "Compose service. Default container." }
+              user: { type: str, required: true }
+              password: { type: str, required: true, no_log: true }
+              database: { type: str, required: true }
+
+  packages:
+    type: list
+    elements: str
+    description: "Host apt packages the stack needs. Not removed on undeploy."
+
+  params:
+    type: dict
+    description: >-
+      Free-form stack-specific values for the stack's own templates and
+      hooks, exposed as `stack_params`.
+
+# Dict form of a `volumes` entry (validate_argument_spec has no "str or dict"
+# type, so dict entries are checked against this separately).
+volume:
+  path: { type: str, required: true }
+  owner: { type: str, description: "Default admin_user." }
+  group: { type: str, description: "Default users." }
+  mode: { type: str, description: "Default 0700." }

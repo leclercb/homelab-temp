@@ -1,0 +1,34 @@
+---
+backup:
+  paths:
+    - "{{ stack_data_dir }}/config"
+files:
+  # Owned by this repo: edit data/configuration.yaml.j2, not the file on the
+  # server (overwritten on every run).
+  - src: configuration.yaml.j2
+    dest: "{{ stack_data_dir }}/config/configuration.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  # Written by the Home Assistant UI (automation / script / scene editors):
+  # created empty once, then never touched by Ansible.
+  - src: automations.yaml
+    dest: "{{ stack_data_dir }}/config/automations.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+  - src: scripts.yaml
+    dest: "{{ stack_data_dir }}/config/scripts.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+  - src: scenes.yaml
+    dest: "{{ stack_data_dir }}/config/scenes.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+volumes:
+  - "{{ stack_data_dir }}/config"

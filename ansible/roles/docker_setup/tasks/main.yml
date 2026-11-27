@@ -1,0 +1,95 @@
+---
+# Docker CE from Docker's own apt repository (Debian's docker.io lags behind
+# and has no compose v2 plugin).
+
+- name: Ensure /etc/apt/keyrings exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Install Docker APT key
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+    force: false
+
+- name: Add Docker APT repository
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: deb
+    uris: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: stable
+    architectures: amd64
+    signed_by: /etc/apt/keyrings/docker.asc
+    state: present
+
+- name: Install Docker packages
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+# Lets admin_user run `docker` without sudo (from the next login).
+- name: Add {{ admin_user }} to docker group
+  ansible.builtin.user:
+    name: "{{ admin_user }}"
+    groups: docker
+    append: true
+
+- name: Create /opt/docker-data parent directory
+  ansible.builtin.file:
+    path: /opt/docker-data
+    state: directory
+    mode: "0755"
+
+- name: Ensure /etc/docker exists
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: "0755"
+
+# Bounded logs, so a chatty container can't fill the disk.
+- name: Configure Docker daemon
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+  register: docker_daemon_json
+
+- name: Ensure docker.service.d drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: "0755"
+
+# The DHCP client writes resolv.conf a moment after the lease, and Docker
+# copies the host's nameservers when a container starts: containers started
+# at boot got none and never resolved anything. Wait up to 60 s for a
+# nameserver, then start Docker regardless.
+- name: Make Docker wait for /etc/resolv.conf at boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/wait-resolv.conf
+    content: |
+      [Service]
+      ExecStartPre=/bin/sh -c 'for i in $(seq 60); do grep -q "^nameserver" /etc/resolv.conf && exit 0; sleep 1; done; exit 0'
+    mode: "0644"
+  register: docker_wait_resolv
+
+- name: Reload systemd for the Docker drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: docker_wait_resolv is changed
+
+- name: Restart Docker after daemon.json change
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+  when: docker_daemon_json is changed

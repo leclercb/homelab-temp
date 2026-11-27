@@ -1,0 +1,10 @@
+# Generated from `web_services` in inventory/group_vars/all/main.yml.
+# https://gethomepage.dev/configs/services/
+- Apps:
+{% for svc in deployed_web_services %}
+    - {{ svc.name | to_json }}:
+        href: https://{{ svc.subdomain }}.{{ base_domain }}
+        icon: {{ svc.icon }}
+        server: local
+        container: {{ svc.container }}
+{% endfor %}

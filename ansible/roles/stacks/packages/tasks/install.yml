@@ -1,0 +1,13 @@
+---
+# Install host apt packages declared in the stack's `packages:` list.
+# Packages are NOT removed on undeploy — figuring out whether a package
+# is still needed by another stack (or the host itself) would need
+# reference-counting that isn't worth the complexity. The trade-off is
+# that a package can outlive the stack that installed it; that's the
+# intended behavior.
+
+- name: "[{{ stack_name }}] Install declared host packages"
+  ansible.builtin.apt:
+    name: "{{ stack_meta.packages }}"
+    state: present
+    update_cache: true

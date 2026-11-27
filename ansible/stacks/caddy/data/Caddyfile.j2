@@ -1,0 +1,34 @@
+# Caddy: HTTPS reverse proxy for every web UI.
+#
+# No public domain, so no Let's Encrypt: Caddy runs its own certificate
+# authority and signs a certificate for each https://<app>.{{ base_domain }}.
+# Browsers trust them once that CA's root certificate is installed on the
+# device, downloadable from http://ca.{{ base_domain }} (README "Trust the
+# certificates").
+#
+# Routes are generated from `web_services` in group_vars/all/main.yml:
+# add an app there, not here.
+{
+	local_certs
+	# The CA lives in /data and is trusted by your devices, not by the
+	# container itself.
+	skip_install_trust
+}
+
+# Root certificate download, plain HTTP: this is how a device gets the CA
+# before it can trust HTTPS. The root certificate is public by design.
+http://ca.{{ base_domain }} {
+	root * /data/caddy/pki/authorities/local
+	rewrite * /root.crt
+	header Content-Type application/x-x509-ca-cert
+	header Content-Disposition "attachment; filename=\"{{ base_domain }}-root-ca.crt\""
+	file_server
+}
+
+{% for svc in deployed_web_services %}
+# {{ svc.name }}
+{{ svc.subdomain }}.{{ base_domain }} {
+	reverse_proxy 127.0.0.1:{{ svc.port }}
+}
+
+{% endfor %}

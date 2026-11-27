@@ -1,0 +1,18 @@
+# ── Secrets ───────────────────────────────────────────────────────────────────
+# This repo is public: real secrets never get committed. Copy
+# secrets.example.yml to secrets.yml and fill it in; keep a copy in your
+# password manager (it is the only copy).
+ansible/inventory/group_vars/all/secrets.yml
+
+# ── Ansible ───────────────────────────────────────────────────────────────────
+# SSH host keys pinned on first contact (see ansible.cfg). Per-machine.
+ansible/.ansible_known_hosts
+.ansible/
+ansible/.ansible/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Claude Code per-user settings
+.claude/settings.local.json

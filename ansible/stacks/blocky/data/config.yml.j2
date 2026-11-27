@@ -1,0 +1,58 @@
+# Blocky: DNS server for the home network. Answers the local domain
+# ({{ base_domain }}) itself, blocks ads/trackers, forwards the rest.
+# Docs: https://0xerr0r.github.io/blocky/latest/configuration/
+
+ports:
+  dns: 53
+  http: 127.0.0.1:4000 # API, local only
+
+log:
+  level: info
+
+upstreams:
+  groups:
+    default:
+{% for u in dns_upstreams %}
+      - {{ u }}
+{% endfor %}
+
+blocking:
+  denylists:
+    ads:
+      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.txt
+  # A domain wrongly blocked? Uncomment, list it, and re-run the playbook:
+  # allowlists:
+  #   ads:
+  #     - |
+  #       example.com
+  clientGroupsBlock:
+    default:
+      - ads
+    # No ad-blocking for the servers and containers: a false positive
+    # would break apt or image pulls.
+{% for host in groups['servers'] %}
+    {{ hostvars[host].ansible_host }}: []
+{% endfor %}
+    172.16.0.0/12: []
+  blockType: zeroIp
+  loading:
+    refreshPeriod: 24h
+    strategy: fast
+
+# Mapping a name also answers all its subdomains: {{ base_domain }} covers
+# every https://<app>.{{ base_domain }}, pointed at the server running Caddy.
+customDNS:
+  mapping:
+{% for host in groups['servers'] | sort %}
+    {{ hostvars[host].host_fqdn }}: {{ hostvars[host].ansible_host }}
+{% endfor %}
+{% for name, ip in dns_extra_records.items() %}
+    {{ name }}.{{ base_domain }}: {{ ip }}
+{% endfor %}
+    {{ base_domain }}: {{ hostvars[stack_host['caddy']].ansible_host }}
+
+caching:
+  minTime: 5m
+  maxTime: 30m
+  prefetching: true
+  cacheTimeNegative: 30m

@@ -1,0 +1,15 @@
+---
+# data/ holds Caddy's local certificate authority. Losing it means
+# re-installing a new root certificate on every device, hence the backup.
+backup:
+  paths:
+    - "{{ stack_data_dir }}/data"
+files:
+  - src: Caddyfile.j2
+    dest: "{{ stack_data_dir }}/Caddyfile"
+    owner: root
+    group: root
+    mode: "0644"
+volumes:
+  - "{{ stack_data_dir }}/data"
+  - "{{ stack_data_dir }}/config"

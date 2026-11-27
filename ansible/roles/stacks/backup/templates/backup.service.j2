@@ -1,0 +1,9 @@
+[Unit]
+Description=Backup for {{ stack_name }}
+RequiresMountsFor={{ backup_dest_root }}
+
+[Service]
+Type=oneshot
+ExecStart={{ stack_dir }}/backup.sh
+Nice=10
+IOSchedulingClass=idle

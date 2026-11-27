@@ -1,0 +1,163 @@
+---
+# Base OS setup of a Debian server installed by hand: packages, hostname,
+# timezone, automatic security updates, SSH hardening, admin user, motd.
+
+# A plain run only refreshes the cache; upgrades are opt-in (apt_upgrade).
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+# host_packages: optional per-host additions in hosts.yml.
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ base_packages + host_packages | default([]) }}"
+    state: present
+  vars:
+    base_packages:
+      - btop
+      - ca-certificates
+      - curl
+      - jq
+      - sudo
+      - toilet
+      - unattended-upgrades
+      - vim
+
+# ── Identity ─────────────────────────────────────────────────────────────────
+
+- name: Set hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Map hostname in /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: "127.0.1.1 {{ host_fqdn }} {{ inventory_hostname }}"
+
+- name: Set timezone
+  community.general.timezone:
+    name: "{{ timezone }}"
+
+# The installer writes `allow-hotplug`, which network-online.target doesn't
+# wait for: services (Docker) then start before the DHCP lease. `auto` makes
+# networking.service wait for the address. Takes effect on the next boot.
+- name: Bring the uplink up before network-online.target
+  ansible.builtin.replace:
+    path: /etc/network/interfaces
+    regexp: '^allow-hotplug (?!lo\b)(\S+)$'
+    replace: 'auto \1'
+
+# ── Automatic security updates ───────────────────────────────────────────────
+
+# Debian's default unattended-upgrades policy: security updates only, no
+# automatic reboot. Feature upgrades stay opt-in (-e apt_upgrade=true).
+- name: Enable daily unattended security upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: "0644"
+
+# ── Admin user ───────────────────────────────────────────────────────────────
+# Keys go in before SSH passwords are switched off, so the run can't lock
+# you out.
+
+- name: Add admin user to sudo
+  ansible.builtin.user:
+    name: "{{ admin_user }}"
+    groups: sudo
+    append: true
+    shell: /bin/bash
+    state: present
+
+- name: Allow admin passwordless sudo
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ admin_user }}"
+    content: "{{ admin_user }} ALL=(ALL) NOPASSWD: ALL\n"
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Ensure admin .ssh dir
+  ansible.builtin.file:
+    path: "/home/{{ admin_user }}/.ssh"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0700"
+
+# Replaces the whole file: keys removed from admin_ssh_keys lose access.
+- name: Install admin authorized_keys
+  ansible.builtin.copy:
+    dest: "/home/{{ admin_user }}/.ssh/authorized_keys"
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0600"
+    content: "{{ admin_ssh_keys | join('\n') }}\n"
+
+# ── SSH ──────────────────────────────────────────────────────────────────────
+
+# Keys only, no root login, and only admin_user from ssh_allowed_sources.
+- name: Harden SSH
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    insertbefore: '^Match '
+    validate: /usr/sbin/sshd -t -f %s
+  loop:
+    - { regexp: '^#?PermitRootLogin ', line: 'PermitRootLogin no' }
+    - { regexp: '^#?PasswordAuthentication ', line: 'PasswordAuthentication no' }
+    - { regexp: '^#?KbdInteractiveAuthentication ', line: 'KbdInteractiveAuthentication no' }
+    - regexp: '^#?AllowUsers '
+      line: "AllowUsers {{ (ssh_allowed_sources + ['127.0.0.1', '::1']) | map('regex_replace', '^', admin_user ~ '@') | join(' ') }}"
+  notify: restart sshd
+
+# ── MOTD ─────────────────────────────────────────────────────────────────────
+
+- name: Disable stock update-motd entries
+  ansible.builtin.shell: |
+    for f in /etc/update-motd.d/*; do [ "${f##*/}" = 99-welcome ] || chmod -x "$f" 2>/dev/null || true; done
+  changed_when: false
+
+- name: Empty /etc/motd
+  ansible.builtin.copy:
+    dest: /etc/motd
+    content: ""
+    mode: "0644"
+
+- name: Install welcome motd
+  ansible.builtin.template:
+    src: 99-welcome.j2
+    dest: /etc/update-motd.d/99-welcome
+    mode: "0755"
+
+# ── Dotfiles ─────────────────────────────────────────────────────────────────
+
+- name: Drop .vimrc (root + admin)
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0644"
+    content: |
+      set nu
+      set mouse=
+      syntax on
+  loop:
+    - { dest: /root/.vimrc, owner: root }
+    - { dest: "/home/{{ admin_user }}/.vimrc", owner: "{{ admin_user }}" }
+
+- name: Drop admin bash aliases
+  ansible.builtin.copy:
+    dest: "/home/{{ admin_user }}/.bash_aliases"
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0644"
+    content: |
+      alias la='ls -lha'
+      alias ll='ls -lh'
+      alias h='history'
+      alias dps='docker ps --format "table {{ '{{' }}.Names{{ '}}' }}\t{{ '{{' }}.Status{{ '}}' }}"'

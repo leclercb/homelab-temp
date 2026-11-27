@@ -1,0 +1,32 @@
+---
+# Config is owned by this repo (data/config/); services.yaml is generated
+# from `web_services` in group_vars/all/main.yml. Edits made on the server
+# are overwritten on the next run.
+files:
+  - src: config/settings.yaml
+    dest: "{{ stack_data_dir }}/config/settings.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  - src: config/widgets.yaml
+    dest: "{{ stack_data_dir }}/config/widgets.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  - src: config/bookmarks.yaml
+    dest: "{{ stack_data_dir }}/config/bookmarks.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  - src: config/docker.yaml
+    dest: "{{ stack_data_dir }}/config/docker.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  - src: config/services.yaml.j2
+    dest: "{{ stack_data_dir }}/config/services.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+volumes:
+  - { path: "{{ stack_data_dir }}/config", owner: root, group: root, mode: "0755" }

@@ -1,0 +1,21 @@
+---
+# Opt-in OS upgrade: `-e apt_upgrade=true`. A plain run never upgrades
+# packages, so a routine deploy doesn't change the OS under you. Security
+# updates are applied daily anyway by unattended-upgrades (base_host).
+
+- name: Upgrade apt packages
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    autoremove: true
+
+# Written by Debian's kernel packages when a reboot is needed.
+- name: Check for a pending reboot
+  ansible.builtin.stat:
+    path: /run/reboot-required
+  register: _apt_reboot_flag
+
+- name: Flag reboot after upgrade
+  ansible.builtin.set_fact:
+    reboot_required: true
+  when: _apt_reboot_flag.stat.exists

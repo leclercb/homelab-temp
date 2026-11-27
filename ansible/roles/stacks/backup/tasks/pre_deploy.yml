@@ -1,0 +1,7 @@
+---
+
+- name: Setup
+  ansible.builtin.include_tasks: setup.yml
+
+- name: Restore
+  ansible.builtin.include_tasks: restore.yml

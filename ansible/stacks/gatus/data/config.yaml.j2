@@ -1,0 +1,61 @@
+# Gatus: status page. Checks every minute that the internet, DNS and each web
+# app answer. No alerting is configured yet: add an `alerting:` block
+# (email, Telegram, Discord, ntfy, …) when you want notifications.
+# Docs: https://github.com/TwiN/gatus
+
+web:
+  address: 127.0.0.1
+  port: {{ published_ports.gatus }}
+
+storage:
+  type: sqlite
+  path: /data/data.db
+
+endpoints:
+  - name: internet
+    group: network
+    interval: 1m
+    url: "icmp://1.1.1.1"
+    conditions:
+      - "[CONNECTED] == true"
+
+  - name: router
+    group: network
+    interval: 1m
+    url: "icmp://{{ router_ip }}"
+    conditions:
+      - "[CONNECTED] == true"
+
+  - name: blocky (local names)
+    group: dns
+    interval: 1m
+    url: "127.0.0.1"
+    dns:
+      query-name: "{{ host_fqdn }}"
+      query-type: A
+    conditions:
+      - "[DNS_RCODE] == NOERROR"
+
+  - name: blocky (internet names)
+    group: dns
+    interval: 1m
+    url: "127.0.0.1"
+    dns:
+      query-name: example.com
+      query-type: A
+    conditions:
+      - "[DNS_RCODE] == NOERROR"
+
+  # Each app through Blocky + Caddy, like a browser on the LAN. `insecure`:
+  # the container doesn't trust Caddy's local CA, and doesn't need to.
+{% for svc in deployed_web_services if svc.stack != 'gatus' %}
+  - name: {{ svc.name | to_json }}
+    group: apps
+    interval: 1m
+    url: "https://{{ svc.subdomain }}.{{ base_domain }}"
+    client:
+      dns-resolver: "udp://127.0.0.1:53"
+      insecure: true
+    conditions:
+      - "[STATUS] < 400"
+{% endfor %}

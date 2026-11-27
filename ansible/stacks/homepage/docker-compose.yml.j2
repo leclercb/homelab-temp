@@ -1,0 +1,12 @@
+services:
+  homepage:
+    image: ghcr.io/gethomepage/homepage:latest
+    container_name: homepage
+    environment:
+      - HOMEPAGE_ALLOWED_HOSTS={{ web_urls['homepage'] | regex_replace('^https://', '') }}
+    volumes:
+      - {{ stack_data_dir }}/config:/app/config:rw
+      - /var/run/docker.sock:/var/run/docker.sock:ro # container status on each tile
+    ports:
+      - 127.0.0.1:{{ published_ports.homepage }}:3000 # reached through Caddy only
+    restart: unless-stopped

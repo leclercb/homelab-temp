@@ -1,0 +1,25 @@
+services:
+  dockhand:
+    image: fnsys/dockhand:latest
+    container_name: dockhand
+    environment:
+      DATABASE_URL: "postgres://dockhand:{{ stack_secrets.dockhand.postgres_password }}@dockhand-postgres:5432/dockhand"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - {{ stack_data_dir }}/app:/app/data
+    ports:
+      - 127.0.0.1:{{ published_ports.dockhand }}:3000 # reached through Caddy only
+    depends_on:
+      - dockhand-postgres
+    restart: unless-stopped
+
+  dockhand-postgres:
+    image: postgres:16-alpine # major pinned: a new major needs a dump/restore
+    container_name: dockhand-postgres
+    environment:
+      POSTGRES_USER: dockhand
+      POSTGRES_PASSWORD: {{ stack_secrets.dockhand.postgres_password }}
+      POSTGRES_DB: dockhand
+    volumes:
+      - {{ stack_data_dir }}/postgres:/var/lib/postgresql/data
+    restart: unless-stopped

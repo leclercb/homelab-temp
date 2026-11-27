@@ -1,0 +1,45 @@
+---
+# Deploys each compose stack listed in the inventory's `stacks` var on this host.
+#
+# Tagging:
+#   Each stack's tasks inherit the stack name as a tag, plus `stacks`. That
+#   lets you target individual stacks from the command line:
+#     ansible-playbook playbooks/server.yml --tags home-assistant,caddy
+#   The include itself is tagged `always` so the loop still iterates under
+#   `--tags <stack>`; non-matching iterations evaluate quickly and skip.
+
+- name: Ensure stacks parent directory exists
+  ansible.builtin.file:
+    path: "{{ stacks_dir }}"
+    state: directory
+    mode: "0755"
+  tags:
+    - always
+
+- name: Deploy enabled stacks
+  ansible.builtin.include_tasks:
+    file: deploy_stack.yml
+    apply:
+      tags:
+        - "{{ stack.name }}"
+        - stacks
+  loop: "{{ stacks | default([]) }}"
+  loop_control:
+    loop_var: stack
+  when: stack.enabled | default(true) | bool
+  tags:
+    - always
+
+- name: Undeploy disabled stacks
+  ansible.builtin.include_tasks:
+    file: undeploy_stack.yml
+    apply:
+      tags:
+        - "{{ stack.name }}"
+        - stacks
+  loop: "{{ stacks | default([]) }}"
+  loop_control:
+    loop_var: stack
+  when: not (stack.enabled | default(true) | bool)
+  tags:
+    - always

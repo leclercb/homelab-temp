@@ -1,0 +1,13 @@
+services:
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    # Host network: Caddy reaches every app on 127.0.0.1, so the apps don't
+    # need to be exposed to the LAN, and Home Assistant (host network too)
+    # sees requests coming from 127.0.0.1.
+    network_mode: host
+    volumes:
+      - {{ stack_data_dir }}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - {{ stack_data_dir }}/data:/data # certificates + the local CA: backed up
+      - {{ stack_data_dir }}/config:/config
+    restart: unless-stopped

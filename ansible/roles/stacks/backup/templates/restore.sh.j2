@@ -1,0 +1,132 @@
+#!/bin/bash
+# Unified restore for {{ stack_name }}.
+#
+# Sequence:
+#   1. Locate the archive at <backup_dest_root>/<stack>.tar.
+#   2. Stop all running stack services (none should be up on a fresh server).
+#   3. Extract the archive into a tmpdir.
+#   4. Restore app directories (from the archive root) into stack_data_dir.
+#   5. For each postgres DB: start the sidecar, wait for pg_isready,
+#      drop+create the DB, import the dump from .databases/ in a single
+#      transaction (any failed statement aborts the restore).
+#   6. tmpdir deleted on EXIT.
+#
+# Run automatically by Ansible the first time a stack is deployed on a
+# server; see README "Backups" to run it by hand.
+#
+set -uo pipefail
+
+ARCHIVE="{{ backup_dest_root }}/{{ stack_name }}.tar"
+STACK_DIR="{{ stack_dir }}"
+STACK_DATA_DIR="{{ stack_data_dir }}"
+STACK_NAME="{{ stack_name }}"
+
+PATHS=({% for p in backup_paths %}{{ (p | regex_replace('^' ~ stack_data_dir ~ '/', '')) | quote }} {% endfor %})
+PG_CONTAINERS=({% for pg in backup_databases_postgres %}{{ pg.container | quote }} {% endfor %})
+PG_USERS=({% for pg in backup_databases_postgres %}{{ pg.user | quote }} {% endfor %})
+PG_PASSWORDS=({% for pg in backup_databases_postgres %}{{ pg.password | quote }} {% endfor %})
+PG_DATABASES=({% for pg in backup_databases_postgres %}{{ pg.database | quote }} {% endfor %})
+PG_SERVICES=({% for pg in backup_databases_postgres %}{{ (pg.service | default(pg.container)) | quote }} {% endfor %})
+
+if [ ! -f "${ARCHIVE}" ]; then
+    echo "No backup archive found at ${ARCHIVE}" >&2
+    exit 1
+fi
+echo "Restoring {{ stack_name }} from ${ARCHIVE}"
+
+# --- Stop stack (no-op on a fresh server) ---
+docker compose --project-directory "${STACK_DIR}" -p "${STACK_NAME}" \
+    stop 2>/dev/null || true
+
+# --- Extract ---
+# /var/tmp, not /tmp: /tmp is RAM-backed tmpfs on Debian 13.
+EXTRACT_TMP=$(mktemp -d -p /var/tmp)
+trap 'rm -rf "${EXTRACT_TMP}"' EXIT
+
+tar -xf "${ARCHIVE}" -C "${EXTRACT_TMP}"
+if [ $? -ne 0 ]; then
+    echo "Tar extract failed" >&2
+    exit 1
+fi
+
+mkdir -p "${STACK_DATA_DIR}"
+
+# --- Restore app directories ---
+for rel in "${PATHS[@]}"; do
+    if [ -e "${EXTRACT_TMP}/${rel}" ]; then
+        echo "Restoring ${rel}"
+        if ! { rm -rf "${STACK_DATA_DIR}/${rel}" \
+               && mkdir -p "${STACK_DATA_DIR}/$(dirname "${rel}")" \
+               && cp -a "${EXTRACT_TMP}/${rel}" "${STACK_DATA_DIR}/${rel}"; }; then
+            echo "Restoring ${rel} failed" >&2
+            exit 1
+        fi
+    fi
+done
+
+# --- Postgres restores ---
+for i in "${!PG_DATABASES[@]}"; do
+    pg_db="${PG_DATABASES[$i]}"
+    pg_container="${PG_CONTAINERS[$i]}"
+    pg_user="${PG_USERS[$i]}"
+    pg_password="${PG_PASSWORDS[$i]}"
+    pg_svc="${PG_SERVICES[$i]}"
+
+    PG_DUMP="${EXTRACT_TMP}/.databases/${pg_db}.postgres"
+    if [ ! -f "${PG_DUMP}" ]; then
+        echo "Postgres dump not found in archive: .databases/${pg_db}.postgres" >&2
+        exit 1
+    fi
+
+    echo "Starting postgres sidecar: ${pg_svc}"
+    docker compose --project-directory "${STACK_DIR}" -p "${STACK_NAME}" up -d "${pg_svc}"
+
+    # TCP, not the socket: on a fresh data dir the entrypoint's temporary
+    # init server answers on the socket only, then restarts.
+    echo "Waiting for postgres to accept connections"
+    RETRIES=30
+    while [ ${RETRIES} -gt 0 ]; do
+        docker exec "${pg_container}" pg_isready -h 127.0.0.1 -U "${pg_user}" 2>/dev/null && break
+        RETRIES=$((RETRIES - 1))
+        sleep 2
+    done
+    if [ ${RETRIES} -eq 0 ]; then
+        echo "Postgres did not become ready after 60 s" >&2
+        exit 1
+    fi
+
+    # Separate -c flags: a single -c string runs as one implicit transaction,
+    # and DROP DATABASE refuses to run inside one.
+    echo "Recreating database ${pg_db}"
+    docker exec \
+        -e PGPASSWORD="${pg_password}" \
+        "${pg_container}" \
+        psql -U "${pg_user}" -d postgres --set ON_ERROR_STOP=on \
+        -c "DROP DATABASE IF EXISTS ${pg_db};" \
+        -c "CREATE DATABASE ${pg_db};"
+    if [ $? -ne 0 ]; then
+        echo "Recreating database ${pg_db} failed" >&2
+        exit 1
+    fi
+
+    # --single-transaction + ON_ERROR_STOP: a failed statement rolls the whole
+    # import back and exits non-zero, instead of psql reporting success on a
+    # partial database. The sed swaps pg_dump's empty search_path for
+    # 'public, pg_catalog' so unqualified references in string-bodied
+    # functions resolve (needed by e.g. Immich; harmless for others).
+    echo "Importing postgres dump into ${pg_db}"
+    sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/" \
+        "${PG_DUMP}" \
+        | docker exec -i \
+            -e PGPASSWORD="${pg_password}" \
+            "${pg_container}" \
+            psql -U "${pg_user}" -d "${pg_db}" \
+            --single-transaction --set ON_ERROR_STOP=on
+    if [ $? -ne 0 ]; then
+        echo "Postgres import failed for ${pg_db}" >&2
+        exit 1
+    fi
+    echo "Postgres restore complete: ${pg_db}"
+done
+
+echo "Restore successful for {{ stack_name }}"

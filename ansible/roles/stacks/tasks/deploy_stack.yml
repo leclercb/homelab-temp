@@ -1,0 +1,227 @@
+---
+# Deploys one stack: ansible/stacks/<name>/ → /opt/stacks/<name>/ on the host.
+#
+# Order: metadata → directories → compose file → restore (fresh server only)
+# → config files → pre-configure hook → compose up → post-configure hook →
+# nightly backup timer.
+
+- name: "[{{ stack.name }}] Set per-stack runtime paths"
+  ansible.builtin.set_fact:
+    stack_name: "{{ stack.name }}"
+    stack_dir: "{{ stacks_dir }}/{{ stack.name }}"
+    stack_data_dir: "/opt/docker-data/{{ stack.name }}"
+    stack_state_dir: "/var/lib/ansible-stack-state/{{ stack.name }}"
+
+- name: "[{{ stack_name }}] Load and validate stack.yml.j2"
+  ansible.builtin.include_tasks: load_stack_meta.yml
+
+- name: "[{{ stack_name }}] Assert compose template exists on controller"
+  ansible.builtin.stat:
+    path: "{{ stack_source_dir }}/{{ stack_name }}/docker-compose.yml.j2"
+  delegate_to: localhost
+  become: false
+  register: compose_template
+
+# `compose: false` in stack.yml declares a host-only stack. Without the flag
+# a missing template is a hard failure, so a typo'd stack name can't
+# silently deploy nothing.
+- name: "[{{ stack_name }}] Set compose flag"
+  ansible.builtin.set_fact:
+    stack_has_compose: "{{ stack_meta.compose | default(true) | bool }}"
+
+- name: "[{{ stack_name }}] Fail fast when compose template is missing"
+  ansible.builtin.assert:
+    that: compose_template.stat.exists
+    fail_msg: >-
+      No docker-compose.yml.j2 found at
+      {{ stack_source_dir }}/{{ stack_name }}/. Create one before re-running,
+      or set `compose: false` in stack.yml.j2 for a host-only stack.
+  when: stack_has_compose
+
+- name: "[{{ stack_name }}] Fail fast on an inconsistent host-only stack"
+  ansible.builtin.assert:
+    that:
+      - not compose_template.stat.exists
+      - stack_meta.backup is not defined
+    fail_msg: >-
+      {{ stack_name }} sets `compose: false`, so it can't also have a
+      docker-compose.yml.j2 or a backup: block.
+  when: not stack_has_compose
+
+- name: "[{{ stack_name }}] Ensure stack directory exists"
+  ansible.builtin.file:
+    path: "{{ stack_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: "[{{ stack_name }}] Ensure stack data directory exists"
+  ansible.builtin.file:
+    path: "{{ stack_data_dir }}"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: users
+    mode: "0700"
+
+- name: "[{{ stack_name }}] Ensure stack state directory exists"
+  ansible.builtin.file:
+    path: "{{ stack_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: "[{{ stack_name }}] Install declared host packages (from stack.yml)"
+  ansible.builtin.include_role:
+    name: packages
+    tasks_from: install
+  when: stack_meta.packages | default([]) | length > 0
+
+- name: "[{{ stack_name }}] Create declared volumes"
+  ansible.builtin.file:
+    path: "{{ item.path if item is mapping else item }}"
+    state: directory
+    owner: "{{ item.owner | default(admin_user) if item is mapping else admin_user }}"
+    group: "{{ item.group | default('users') if item is mapping else 'users' }}"
+    mode: "{{ item.mode | default('0700') if item is mapping else '0700' }}"
+  loop: "{{ stack_meta.volumes | default([]) }}"
+  register: _volumes_result
+
+- name: "[{{ stack_name }}] Render compose template"
+  ansible.builtin.template:
+    src: "{{ stack_source_dir }}/{{ stack_name }}/docker-compose.yml.j2"
+    dest: "{{ stack_dir }}/docker-compose.yml"
+    mode: "0600" # may hold secrets
+  register: _compose_result
+  when: stack_has_compose
+
+# Installs backup.sh + restore.sh, then runs restore.sh once on a fresh
+# server if an archive exists. Runs before the config files below, so
+# repo-owned configs are re-applied on top of the restored data.
+- name: "[{{ stack_name }}] Backup pre-deploy (from stack.yml)"
+  ansible.builtin.include_role:
+    name: backup
+    tasks_from: pre_deploy
+  vars:
+    backup_on_calendar: "{{ stack_meta.backup.on_calendar | default('*-*-* 04:00:00') }}"
+    backup_paths: "{{ stack_meta.backup.paths | default([]) }}"
+    backup_databases_postgres: "{{ stack_meta.backup.databases.postgres | default([]) }}"
+    backup_keep_running: "{{ stack_meta.backup.keep_running | default([]) }}"
+  when: stack_meta.backup is defined
+
+- name: "[{{ stack_name }}] Deploy declared template files (.j2)"
+  ansible.builtin.template:
+    src: "{{ stack_source_dir }}/{{ stack_name }}/data/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+    force: "{{ item.force | default(true) }}"
+  loop: "{{ stack_meta.files | default([]) | selectattr('src', 'match', '.*\\.j2$') | list }}"
+  loop_control:
+    label: "{{ item.src }} → {{ item.dest }}"
+  register: _template_files_result
+
+- name: "[{{ stack_name }}] Deploy declared static files"
+  ansible.builtin.copy:
+    src: "{{ stack_source_dir }}/{{ stack_name }}/data/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+    force: "{{ item.force | default(true) }}"
+  loop: "{{ stack_meta.files | default([]) | rejectattr('src', 'match', '.*\\.j2$') | list }}"
+  loop_control:
+    label: "{{ item.src }} → {{ item.dest }}"
+  register: _static_files_result
+
+- name: "[{{ stack_name }}] Deploy declared directories"
+  ansible.builtin.copy:
+    src: "{{ stack_source_dir }}/{{ stack_name }}/data/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+    directory_mode: "{{ item.directory_mode }}"
+    force: "{{ item.force | default(true) }}"
+  loop: "{{ stack_meta.directories | default([]) }}"
+  loop_control:
+    label: "{{ item.src }} → {{ item.dest }}"
+  register: _directories_result
+
+# The compose file and volume dirs always force a recreate. Config file
+# changes do too unless the stack sets `recreate_on_files_change: false`.
+- name: "[{{ stack_name }}] Detect configuration drift"
+  ansible.builtin.set_fact:
+    _stack_changed: >-
+      {{ (_compose_result is changed)
+         or (_volumes_result is changed)
+         or (
+              (stack_meta.recreate_on_files_change | default(true) | bool)
+              and (
+                   (_template_files_result is changed)
+                or (_static_files_result is changed)
+                or (_directories_result is changed)
+              )
+            ) }}
+
+- name: "[{{ stack_name }}] Stat pre-configure hook"
+  ansible.builtin.stat:
+    path: "{{ stack_source_dir }}/{{ stack_name }}/pre-configure.yml"
+  delegate_to: localhost
+  become: false
+  register: stack_pre_configure_hook
+
+- name: "[{{ stack_name }}] Run pre-configure hook"
+  ansible.builtin.include_tasks: "{{ stack_source_dir }}/{{ stack_name }}/pre-configure.yml"
+  when: stack_pre_configure_hook.stat.exists
+
+# Opt-in image refresh: `-e stack_pull=home-assistant,dockhand` (or `all`).
+# A plain run never pulls, so a deploy doesn't silently upgrade apps.
+- name: "[{{ stack_name }}] Resolve stack_pull"
+  ansible.builtin.set_fact:
+    _stack_pull: >-
+      {{ stack_has_compose
+         and ((stack_pull | default('') | string) == 'all'
+              or stack_name in (stack_pull | default('') | string).split(',')) }}
+
+- name: "[{{ stack_name }}] Pull images (stack_pull)"
+  community.docker.docker_compose_v2_pull:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_name }}"
+  when: _stack_pull | bool
+
+- name: "[{{ stack_name }}] Deploy with docker compose"
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_name }}"
+    state: present
+    pull: missing
+    # `auto` recreates only containers whose image (or config) changed.
+    recreate: >-
+      {{ 'always' if _stack_changed
+         else ('auto' if _stack_pull | bool else 'never') }}
+    wait: true
+    wait_timeout: 300
+  when: stack_has_compose
+
+- name: "[{{ stack_name }}] Stat post-configure hook"
+  ansible.builtin.stat:
+    path: "{{ stack_source_dir }}/{{ stack_name }}/post-configure.yml"
+  delegate_to: localhost
+  become: false
+  register: stack_post_configure_hook
+
+- name: "[{{ stack_name }}] Run post-configure hook"
+  ansible.builtin.include_tasks: "{{ stack_source_dir }}/{{ stack_name }}/post-configure.yml"
+  when: stack_post_configure_hook.stat.exists
+
+- name: "[{{ stack_name }}] Backup post-deploy (from stack.yml)"
+  ansible.builtin.include_role:
+    name: backup
+    tasks_from: post_deploy
+  vars:
+    backup_on_calendar: "{{ stack_meta.backup.on_calendar | default('*-*-* 04:00:00') }}"
+    backup_paths: "{{ stack_meta.backup.paths | default([]) }}"
+    backup_databases_postgres: "{{ stack_meta.backup.databases.postgres | default([]) }}"
+    backup_keep_running: "{{ stack_meta.backup.keep_running | default([]) }}"
+  when: stack_meta.backup is defined

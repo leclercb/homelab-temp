@@ -1,0 +1,13 @@
+---
+# The database is backed up as a pg_dump, not by copying postgres/.
+backup:
+  paths:
+    - "{{ stack_data_dir }}/app"
+  databases:
+    postgres:
+      - container: dockhand-postgres
+        user: dockhand
+        password: "{{ stack_secrets.dockhand.postgres_password }}"
+        database: dockhand
+volumes:
+  - "{{ stack_data_dir }}/app"

@@ -1,0 +1,76 @@
+---
+# Tears down a stack marked `enabled: false` in the inventory. Safe to run
+# whether the stack was ever deployed on this host or not.
+# Deletes the containers and the stack's local data, but keeps its backup
+# archive in backup_dest_root: re-enabling the stack restores from it.
+
+- name: "[{{ stack.name }}] Set per-stack runtime paths"
+  ansible.builtin.set_fact:
+    stack_name: "{{ stack.name }}"
+    stack_dir: "{{ stacks_dir }}/{{ stack.name }}"
+    stack_data_dir: "/opt/docker-data/{{ stack.name }}"
+    stack_state_dir: "/var/lib/ansible-stack-state/{{ stack.name }}"
+
+- name: "[{{ stack_name }}] Load and validate stack.yml.j2"
+  ansible.builtin.include_tasks: load_stack_meta.yml
+
+# Runs while the stack's files still exist, for teardown compose down
+# doesn't cover.
+- name: "[{{ stack_name }}] Stat pre-undeploy hook"
+  ansible.builtin.stat:
+    path: "{{ stack_source_dir }}/{{ stack_name }}/pre-undeploy.yml"
+  delegate_to: localhost
+  become: false
+  register: stack_pre_undeploy_hook
+
+- name: "[{{ stack_name }}] Run pre-undeploy hook"
+  ansible.builtin.include_tasks: "{{ stack_source_dir }}/{{ stack_name }}/pre-undeploy.yml"
+  when: stack_pre_undeploy_hook.stat.exists
+
+- name: "[{{ stack_name }}] Stat compose file"
+  ansible.builtin.stat:
+    path: "{{ stack_dir }}/docker-compose.yml"
+  register: _compose_file
+
+- name: "[{{ stack_name }}] Compose down"
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_name }}"
+    state: absent
+    remove_orphans: true
+  when: _compose_file.stat.exists
+
+- name: "[{{ stack_name }}] Stat stack backup timer unit"
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/homelab-{{ stack_name }}-backup.timer"
+  register: _backup_timer_unit
+
+- name: "[{{ stack_name }}] Stop and disable stack backup timer"
+  ansible.builtin.systemd:
+    name: "homelab-{{ stack_name }}-backup.timer"
+    state: stopped
+    enabled: false
+  when: _backup_timer_unit.stat.exists
+
+- name: "[{{ stack_name }}] Remove stack backup systemd unit files"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/homelab-{{ stack_name }}-backup.service"
+    - "/etc/systemd/system/homelab-{{ stack_name }}-backup.timer"
+  register: _backup_units_removed
+
+- name: "[{{ stack_name }}] Reload systemd after stack backup unit removal"
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: _backup_units_removed is changed
+
+- name: "[{{ stack_name }}] Remove stack directory, data directory, and restore sentinel"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ stack_dir }}"
+    - "{{ stack_data_dir }}"
+    - "{{ stack_state_dir }}"

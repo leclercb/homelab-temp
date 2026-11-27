@@ -1,0 +1,96 @@
+---
+# Sets up every server in the `servers` group, from a fresh Debian install
+# to running stacks. Safe to re-run at any time: it only changes what
+# differs from the repo.
+#
+#   ansible-playbook playbooks/server.yml
+#
+# Options:
+#   --tags <stack>[,<stack>]   only (re)deploy those stacks (faster)
+#   -e stack_pull=<stack>|all  pull newer images for those stacks, then restart
+#   -e apt_upgrade=true        upgrade Debian packages (reboots on a new kernel)
+#   --check --diff             show what would change, change nothing
+#
+# Order: OS base → Docker → reboot if needed → stacks.
+
+- name: Configure servers
+  hosts: servers
+  pre_tasks:
+    - name: Ensure ansible remote_tmp exists
+      ansible.builtin.raw: mkdir -p /root/.ansible/tmp && chmod 0700 /root/.ansible/tmp
+      changed_when: false
+
+    # Catches the usual first-run mistakes before anything is touched.
+    - name: Check settings
+      ansible.builtin.assert:
+        that:
+          - admin_user != 'CHANGE_ME'
+          - admin_ssh_keys | length > 0
+          - admin_ssh_keys | select('search', 'AAAA\.\.\.') | list | length == 0
+          - stack_secrets is defined
+        fail_msg: >-
+          Finish the setup first (README "Configure"): set admin_user and
+          admin_ssh_keys in inventory/group_vars/all/main.yml, and create
+          inventory/group_vars/all/secrets.yml from secrets.example.yml.
+      run_once: true
+      delegate_to: localhost
+      become: false
+      tags: [always]
+
+    # stack name → host running it. Templates use it to know which stacks are
+    # deployed (e.g. Caddy only routes to deployed apps). An enabled entry
+    # wins over a disabled one, so a stack can move between hosts.
+    - name: Build stack → host lookup
+      ansible.builtin.set_fact:
+        stack_host: >-
+          {%- set enabled_hosts = {} -%}
+          {%- set all_hosts = {} -%}
+          {%- for host in groups['servers'] | default([]) -%}
+            {%- for s in hostvars[host].stacks | default([]) -%}
+              {%- set _ = all_hosts.update({s.name: host}) -%}
+              {%- if s.enabled | default(true) | bool -%}
+                {%- set _ = enabled_hosts.update({s.name: host}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {%- set _ = all_hosts.update(enabled_hosts) -%}
+          {{ all_hosts }}
+      tags: [always]
+
+    # web_services entries whose stack is enabled somewhere.
+    - name: Build list of deployed web services
+      ansible.builtin.set_fact:
+        deployed_web_services: >-
+          {{ web_services
+             | selectattr('stack', 'in', enabled_stacks)
+             | list }}
+      vars:
+        enabled_stacks: >-
+          {%- set names = [] -%}
+          {%- for host in groups['servers'] | default([]) -%}
+            {%- for s in hostvars[host].stacks | default([]) if s.enabled | default(true) | bool -%}
+              {%- set _ = names.append(s.name) -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ names }}
+      tags: [always]
+
+  roles:
+    # Opt-in: -e apt_upgrade=true. A kernel upgrade triggers the reboot below.
+    - role: apt_upgrade
+      when: apt_upgrade | default(false) | bool
+    - role: base_host
+    - role: docker_setup
+
+  tasks:
+    - name: Flush role handlers before reboot
+      ansible.builtin.meta: flush_handlers
+
+    - name: Reboot host to apply pending changes
+      ansible.builtin.reboot:
+      when: reboot_required | default(false) | bool
+
+    - name: Deploy stacks
+      ansible.builtin.include_role:
+        name: stacks
+      tags: [always]

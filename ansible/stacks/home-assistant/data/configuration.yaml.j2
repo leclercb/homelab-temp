@@ -1,0 +1,22 @@
+# Home Assistant main configuration. Most settings (integrations, devices,
+# dashboards) are made in the UI and don't belong here; this file holds what
+# the UI can't do.
+# Docs: https://www.home-assistant.io/docs/configuration/
+
+default_config:
+
+homeassistant:
+  time_zone: {{ timezone }}
+  internal_url: "{{ web_urls['home-assistant'] }}"
+
+# Behind Caddy, which runs on the host network: requests arrive from
+# 127.0.0.1, with the client's real address in X-Forwarded-For.
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

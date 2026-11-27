@@ -1,0 +1,8 @@
+services:
+  blocky:
+    image: ghcr.io/0xerr0r/blocky:v0.26 # no major tag published; bump by hand
+    container_name: blocky
+    volumes:
+      - {{ stack_data_dir }}/config.yml:/app/config.yml:ro
+    network_mode: host # sees real client IPs, needed for per-client blocking
+    restart: unless-stopped

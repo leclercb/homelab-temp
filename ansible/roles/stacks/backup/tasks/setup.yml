@@ -1,0 +1,20 @@
+---
+- name: Ensure backup root exists
+  ansible.builtin.file:
+    path: "{{ backup_dest_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Deploy backup script
+  ansible.builtin.template:
+    src: backup.sh.j2
+    dest: "{{ stack_dir }}/backup.sh"
+    mode: "0750"
+
+- name: Deploy restore script
+  ansible.builtin.template:
+    src: restore.sh.j2
+    dest: "{{ stack_dir }}/restore.sh"
+    mode: "0750"

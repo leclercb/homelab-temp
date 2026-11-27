@@ -1,0 +1,13 @@
+# https://gethomepage.dev/widgets/
+- resources:
+    cpu: true
+    memory: true
+    disk: /
+- datetime:
+    text_size: sm
+    format:
+      dateStyle: short
+      timeStyle: short
+- search:
+    provider: duckduckgo
+    target: _blank

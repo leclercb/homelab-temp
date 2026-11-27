@@ -1,0 +1,11 @@
+[Unit]
+Description=Scheduled backup for {{ stack_name }}
+
+[Timer]
+OnCalendar={{ backup_on_calendar }}
+Persistent=true
+AccuracySec=1min
+Unit=homelab-{{ stack_name }}-backup.service
+
+[Install]
+WantedBy=timers.target

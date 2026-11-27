@@ -1,0 +1,11 @@
+services:
+  gatus:
+    image: twinproduction/gatus:v5.38.0 # no major tag published; bump by hand
+    container_name: gatus
+    # Host network: checks query Blocky and Caddy on 127.0.0.1, the same path
+    # a device on the LAN takes. Listens on 127.0.0.1 only (see config).
+    network_mode: host
+    volumes:
+      - {{ stack_data_dir }}/config:/config:ro
+      - {{ stack_data_dir }}/data:/data
+    restart: unless-stopped

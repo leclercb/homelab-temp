@@ -1,0 +1,136 @@
+#!/bin/bash
+# Nightly backup for {{ stack_name }}.
+#
+# Sequence:
+#   1. Stop the stack's services, except postgres containers (needed for
+#      pg_dump) and any service listed in `backup.keep_running`, so files
+#      on disk (SQLite databases included) are consistent.
+#   2. Dump each postgres database into a tmpdir.
+#   3. tar the configured paths + the dumps into <stack>.tar.tmp, then
+#      rename it to <stack>.tar: a failed run leaves the previous good
+#      archive in place.
+#   4. On exit, bring the whole stack back up and wait until it is healthy.
+#
+# Only the latest archive is kept. Copy backup_dest_root elsewhere to keep
+# older ones (README "Backups").
+#
+# Run by hand:  sudo systemctl start homelab-{{ stack_name }}-backup
+# Logs:         journalctl -u homelab-{{ stack_name }}-backup
+
+set -uo pipefail
+
+DEST="{{ backup_dest_root }}"
+STACK_DIR="{{ stack_dir }}"
+STACK_DATA_DIR="{{ stack_data_dir }}"
+STACK_NAME="{{ stack_name }}"
+
+PATHS=({% for p in backup_paths %}{{ (p | regex_replace('^' ~ stack_data_dir ~ '/', '')) | quote }} {% endfor %})
+PG_CONTAINERS=({% for pg in backup_databases_postgres %}{{ pg.container | quote }} {% endfor %})
+PG_USERS=({% for pg in backup_databases_postgres %}{{ pg.user | quote }} {% endfor %})
+PG_PASSWORDS=({% for pg in backup_databases_postgres %}{{ pg.password | quote }} {% endfor %})
+PG_DATABASES=({% for pg in backup_databases_postgres %}{{ pg.database | quote }} {% endfor %})
+PG_SERVICES=({% for pg in backup_databases_postgres %}{{ (pg.service | default(pg.container)) | quote }} {% endfor %})
+KEEP_SERVICES=({% for svc in backup_keep_running %}{{ svc | quote }} {% endfor %})
+
+ARCHIVE="${DEST}/{{ stack_name }}.tar"
+ARCHIVE_TMP="${DEST}/{{ stack_name }}.tar.tmp"
+
+# /var/tmp, not /tmp: /tmp is RAM-backed tmpfs on Debian 13.
+DUMP_TMP=$(mktemp -d -p /var/tmp)
+
+KEEP_RUNNING=("${PG_SERVICES[@]+"${PG_SERVICES[@]}"}" "${KEEP_SERVICES[@]+"${KEEP_SERVICES[@]}"}")
+
+# --- Determine which services to stop ---
+TO_STOP=()
+if [ -d "${STACK_DIR}" ]; then
+    RUNNING=$(docker compose --project-directory "${STACK_DIR}" -p "${STACK_NAME}" \
+        ps --services --status running 2>/dev/null)
+    while IFS= read -r svc; do
+        [ -z "${svc}" ] && continue
+        skip=0
+        if [ ${{ '{#' }}KEEP_RUNNING[@]} -gt 0 ]; then
+            for keep in "${KEEP_RUNNING[@]}"; do
+                [ "${svc}" = "${keep}" ] && skip=1 && break
+            done
+        fi
+        [ "${skip}" -eq 0 ] && TO_STOP+=("${svc}")
+    done <<< "${RUNNING}"
+fi
+
+cleanup() {
+    local backup_rc=$?
+    rm -rf "${DUMP_TMP}"
+    rm -f "${ARCHIVE_TMP}"
+    local up_rc=0
+    if [ -d "${STACK_DIR}" ]; then
+        echo "Restarting stack: docker compose up -d --wait"
+        docker compose --project-directory "${STACK_DIR}" -p "${STACK_NAME}" \
+            up -d --wait --wait-timeout 120
+        up_rc=$?
+        if [ "${up_rc}" -ne 0 ]; then
+            echo "Failed to bring stack ${STACK_NAME} back to healthy (exit ${up_rc})" >&2
+        fi
+    fi
+    if [ "${backup_rc}" -ne 0 ]; then
+        exit "${backup_rc}"
+    fi
+    exit "${up_rc}"
+}
+trap cleanup EXIT
+
+if [ ${{ '{#' }}TO_STOP[@]} -gt 0 ]; then
+    echo "Stopping services: ${TO_STOP[*]}"
+    docker compose --project-directory "${STACK_DIR}" -p "${STACK_NAME}" \
+        stop "${TO_STOP[@]}"
+fi
+
+mkdir -p "${DUMP_TMP}/.databases"
+
+# --- Postgres dumps ---
+for i in "${!PG_DATABASES[@]}"; do
+    pg_db="${PG_DATABASES[$i]}"
+    pg_container="${PG_CONTAINERS[$i]}"
+    pg_user="${PG_USERS[$i]}"
+    pg_password="${PG_PASSWORDS[$i]}"
+
+    echo "Dumping postgres database ${pg_db}"
+    docker exec \
+        -e PGPASSWORD="${pg_password}" \
+        "${pg_container}" \
+        pg_dump -U "${pg_user}" "${pg_db}" \
+        > "${DUMP_TMP}/.databases/${pg_db}.postgres"
+    if [ $? -ne 0 ]; then
+        echo "Postgres dump failed for ${pg_db}" >&2
+        exit 1
+    fi
+    echo "Postgres dump complete: ${pg_db}"
+done
+
+# --- Build list of existing app paths ---
+APP_PATHS=()
+for rel in "${PATHS[@]}"; do
+    [ -e "${STACK_DATA_DIR}/${rel}" ] && APP_PATHS+=("${rel}")
+done
+
+# --- Create archive, then atomically replace the previous one ---
+mkdir -p "${DEST}"
+echo "Creating archive: ${ARCHIVE_TMP}"
+if [ ${{ '{#' }}APP_PATHS[@]} -gt 0 ]; then
+    tar --sort=name -cf "${ARCHIVE_TMP}" \
+        -C "${STACK_DATA_DIR}" "${APP_PATHS[@]}" \
+        -C "${DUMP_TMP}" .databases
+else
+    tar --sort=name -cf "${ARCHIVE_TMP}" -C "${DUMP_TMP}" .databases
+fi
+if [ $? -ne 0 ]; then
+    echo "Tar failed for {{ stack_name }}" >&2
+    exit 1
+fi
+
+mv -f "${ARCHIVE_TMP}" "${ARCHIVE}"
+if [ $? -ne 0 ]; then
+    echo "Rename to ${ARCHIVE} failed for {{ stack_name }}" >&2
+    exit 1
+fi
+
+echo "Backup successful: ${ARCHIVE}"

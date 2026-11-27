@@ -1,0 +1,24 @@
+---
+# Run with: cd ansible && ansible-lint
+profile: moderate
+
+exclude_paths:
+  - .ansible_known_hosts
+  - inventory/group_vars/all/secrets.yml
+  - inventory/group_vars/all/secrets.example.yml
+
+# Stack files are Jinja templates rendered by the `stacks` role, not Ansible YAML.
+kinds:
+  - playbook: 'playbooks/*.yml'
+  - tasks: 'roles/*/tasks/*.yml'
+  - tasks: 'roles/*/handlers/*.yml'
+  - tasks: 'roles/stacks/*/tasks/*.yml'
+  - vars: 'inventory/group_vars/*/*.yml'
+  - tasks: 'stacks/*/pre-configure.yml'
+  - tasks: 'stacks/*/post-configure.yml'
+
+skip_list:
+  - yaml[line-length]            # tracked by yamllint as a warning
+  - var-naming[no-role-prefix]   # inventory vars aren't namespaced by role
+  - name[casing]                 # handlers use command-style names (`restart sshd`)
+  - name[template]               # stack tasks start with `[{{ stack_name }}] …`

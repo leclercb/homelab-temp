@@ -1,0 +1,82 @@
+---
+# Loads and validates stack.yml.j2 into `stack_meta` (+ `stack_params`).
+# Shared by deploy_stack.yml and undeploy_stack.yml. The schema — and the
+# reference documentation for every key — is ../stack_schema.yml.
+
+- name: "[{{ stack_name }}] Reset stack metadata for this iteration"
+  ansible.builtin.set_fact:
+    stack_meta: {}
+
+- name: "[{{ stack_name }}] Stat stack.yml.j2 metadata"
+  ansible.builtin.stat:
+    path: "{{ stack_source_dir }}/{{ stack_name }}/stack.yml.j2"
+  delegate_to: localhost
+  become: false
+  register: stack_meta_file
+
+- name: "[{{ stack_name }}] Load stack.yml.j2 metadata"
+  ansible.builtin.set_fact:
+    stack_meta: "{{ (lookup('template', stack_source_dir ~ '/' ~ stack_name ~ '/stack.yml.j2') | from_yaml) or {} }}"
+  when: stack_meta_file.stat.exists
+
+- name: "[{{ stack_name }}] Load stack.yml schema"
+  ansible.builtin.set_fact:
+    _stack_schema: "{{ lookup('ansible.builtin.file', role_path ~ '/stack_schema.yml') | from_yaml }}"
+
+# Validation results are collected and reported by the single fail task
+# below: validate_argument_spec's own failure output dumps the whole spec.
+- name: "[{{ stack_name }}] Validate stack.yml against the schema"
+  ansible.builtin.validate_argument_spec:
+    argument_spec: "{{ _stack_schema.stack }}"
+    provided_arguments: "{{ stack_meta }}"
+  register: _stack_meta_validation
+  failed_when: false
+
+# validate_argument_spec has no "str or dict" type, so `volumes` elements are
+# `raw` in the spec and the dict ones are checked here.
+- name: "[{{ stack_name }}] Validate dict entries of volumes"
+  ansible.builtin.validate_argument_spec:
+    argument_spec: "{{ _stack_schema.volume }}"
+    provided_arguments: "{{ item }}"
+  loop: "{{ stack_meta.volumes | default([]) | select('mapping') | list }}"
+  loop_control:
+    label: "{{ item.path | default(item) }}"
+  register: _stack_volume_validation
+  failed_when: false
+
+- name: "[{{ stack_name }}] Fail on stack.yml schema errors"
+  ansible.builtin.fail:
+    msg: >-
+      {{ stack_name }}/stack.yml.j2 doesn't match
+      roles/stacks/stack_schema.yml:
+      {{ _errors | join('; ') }}
+  vars:
+    # `type: str` silently stringifies, so an unquoted `mode: 0644` (YAML
+    # octal → 420) would pass as "420"; modes are checked by hand.
+    _bad_modes: >-
+      {%- set bad = [] -%}
+      {%- set entries = (stack_meta.files | default([]))
+            + (stack_meta.directories | default([]))
+            + (stack_meta.volumes | default([]) | select('mapping') | list) -%}
+      {%- for e in entries if e is mapping -%}
+      {%-   for k in ['mode', 'directory_mode'] if k in e -%}
+      {%-     if e[k] is not string or e[k] is not match('^0?[0-7]{3,4}$') -%}
+      {%-       set _ = bad.append(k ~ ' ' ~ e[k] ~ ' (on ' ~ (e.dest | default(e.path | default(e.src | default('?')))) ~ ') must be a quoted octal string like "0644"') -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {%- for v in stack_meta.volumes | default([]) if v is not string and v is not mapping -%}
+      {%-   set _ = bad.append('volumes entry ' ~ v ~ ' must be a path string or a dict') -%}
+      {%- endfor -%}
+      {{ bad }}
+    _errors: >-
+      {{ (_stack_meta_validation.argument_errors | default([]))
+         + (_stack_volume_validation.results | default([]) | map(attribute='argument_errors', default=[]) | flatten)
+         + _bad_modes }}
+  when: _errors | length > 0
+
+# stack-specific values (image tags, paths, topics …) for the stack's own
+# templates and hooks; see `params` in stack_schema.yml.
+- name: "[{{ stack_name }}] Expose stack params"
+  ansible.builtin.set_fact:
+    stack_params: "{{ stack_meta.params | default({}) }}"

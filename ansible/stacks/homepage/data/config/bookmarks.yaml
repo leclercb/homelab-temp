@@ -1,0 +1,9 @@
+# Links that aren't apps on the server.
+# https://gethomepage.dev/configs/bookmarks/
+- Docs:
+    - Home Assistant:
+        - abbr: HA
+          href: https://www.home-assistant.io/docs/
+    - Docker Compose:
+        - abbr: DC
+          href: https://docs.docker.com/compose/
